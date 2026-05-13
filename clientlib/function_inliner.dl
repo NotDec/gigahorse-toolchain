@@ -275,6 +275,7 @@ inliner.In_Statement_InlineInfo(stmt, funList):- Statement_InlineInfo(stmt, funL
 inliner.In_OriginalStatement_Block(stmt, block):- OriginalStatement_Block(stmt, block).
 inliner.In_FormalArgs(fn, a, pos):- FormalArgs(fn, a, pos).
 inliner.In_Statement_Uses(stmt, var, i):- Statement_Uses(stmt, var, i).
+inliner.In_PHIIncoming(phiStmt, block, predBlock, var):- PHIIncoming(phiStmt, block, predBlock, var).
 inliner.In_Statement_Defines(stmt, var, n):- Statement_Defines(stmt, var, n).
 inliner.In_Statement_Next(stmt, next):- Statement_Next(stmt, next).
 inliner.In_FunctionEntry(block):- FunctionEntry(block).
@@ -304,6 +305,7 @@ inliner.In_ActualReturnArgs(caller, arg, pos):- ActualReturnArgs(caller, arg, po
 .output inliner.Out_OriginalStatement_Block(IO="file", filename="TAC_OriginalStatement_Block.csv", delimiter="\t")
 .output inliner.Out_FormalArgs(IO="file", filename="FormalArgs.csv", delimiter="\t")
 .output inliner.Out_Statement_Uses(IO="file", filename="TAC_Use.csv", delimiter="\t")
+.output inliner.Out_PHIIncoming(IO="file", filename="PHIIncoming.csv", delimiter="\t")
 .output inliner.Out_Statement_Defines(IO="file", filename="TAC_Def.csv", delimiter="\t")
 .output inliner.Out_Statement_Next(IO="file", filename="TAC_Statement_Next.csv", delimiter="\t")
 .output inliner.Out_FunctionEntry(IO="file", filename="IRFunctionEntry.csv", delimiter="\t")

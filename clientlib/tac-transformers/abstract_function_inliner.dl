@@ -507,6 +507,13 @@ FunCalledByDynamicCall(fun):-
     NewPHIInfo(callerBlock, _, actualRet, _, _, phiVar, _),
     !ClonedCallRets(_, inStmt, _, _, _, _).
 
+  Out_PHIIncoming(outPhiStmt, outBlock, outPredBlock, outVar):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, inVar),
+    InStatement_OutStatement(inPhiStmt, same, outPhiStmt),
+    InBlock_OutBlock(inBlock, same, outBlock),
+    InBlock_OutBlock(inPredBlock, same, outPredBlock),
+    InVar_OutVar(inVar, same, outVar).
+
   /* Fixing the uses of cloned calls/returns to restore the JUMP stmts */
   Out_Statement_Uses(outCall, outJumpTargetVar, 0):-
     ClonedCallRets(_, inCall, _, _, _, _),
@@ -525,6 +532,13 @@ FunCalledByDynamicCall(fun):-
   Out_Statement_Uses(stmtId, useVar, -1),
   Out_Statement_Block(stmtId, phiBlock):-
     NewPHIInfo(_, _, _, phiBlock, stmtId, defVar, useVar).
+
+  Out_PHIIncoming(stmtId, phiBlock, outExitBlock, useVar):-
+    NewPHIInfo(callerBlock, callStmt, actualRet, phiBlock, stmtId, _, useVar),
+    InlinedCallNeedsPHIIntroduced(callerBlock, callStmt, callee, retStmt, _, actualRet, _),
+    FunctionToInline_RetStmt(callee, retStmt),
+    In_Statement_Block(retStmt, exitBlock),
+    InBlock_OutBlock(exitBlock, callerBlock, outExitBlock).
 
   .decl In_VariableHoldsJumpdest(inVar: Variable)
   In_VariableHoldsJumpdest(inVar):-

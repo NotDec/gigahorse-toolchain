@@ -277,6 +277,9 @@ FormalReturnArgs(fn, a, pos - 1) :-
 .decl Statement_Uses(stmt: Statement, var: Variable, i: number)
 .input Statement_Uses(IO="file", filename="TAC_Use.csv", delimiter="\t")
 
+.decl PHIIncoming(phiStmt: Statement, block: Block, predBlock: Block, var: Variable)
+.input PHIIncoming(IO="file", filename="PHIIncoming.csv", delimiter="\t")
+
 .decl Statement_Defines(stmt: Statement, var: Variable, n: number)
 .input Statement_Defines(IO="file", filename="TAC_Def.csv", delimiter="\t")
 

@@ -42,6 +42,34 @@ PHILocation(block, stackIndex, cat(cat(block, "_"), stackIndexHex)) :-
    PolymorphicStackIndex(block, stackIndex),
    stackIndexHex = @number_to_hex(stackIndex).
 
+/**
+  PHI incoming edges keep the predecessor block that produced each phi value.
+  TAC_Use for PHI only records the value set, so clients that need native SSA
+  phi nodes should consume this relation instead of guessing from variable ids.
+*/
+.decl PHIIncoming(phiStmt: IRStatement, block: IRBlock, predBlock: IRBlock, var: TACVariable)
+.output PHIIncoming
+
+PHIIncoming(phiStmt, block, predBlock, as(var_rep, TACVariable)) :-
+  PHILocation(block, stackIndex, phiStmt),
+  LocalBlockEdge(predBlock, block),
+  lastFunctional.FunctionalBlockOutputContents(predBlock, stackIndex, var),
+  IRInFunction(block, fun),
+  IRInFunction(predBlock, fun),
+  lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
+  IRStatement_Block(defstmt, defBlock),
+  IRInFunction(defBlock, fun),
+  lastFunctional.Variable_Block_String(var, defBlock, var_rep).
+
+PHIIncoming(phiStmt, block, predBlock, as(var_rep, TACVariable)) :-
+  PHILocation(block, stackIndex, phiStmt),
+  LocalBlockEdge(predBlock, block),
+  lastFunctional.FunctionalBlockOutputContents(predBlock, stackIndex, var),
+  IRInFunction(block, fun),
+  IRInFunction(predBlock, fun),
+  lastFunctional.FunctionArgument(fun, _, var),
+  lastFunctional.Variable_String(var, var_rep).
+
 
 // Final decompiler outputs
 .decl TAC_Op(stmt:IRStatement, op:Opcode)
