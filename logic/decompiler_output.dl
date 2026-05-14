@@ -18,17 +18,9 @@ DecompilerConfig(default) <= DecompilerConfig(other):-
 
 GlobalEntryBlock("0x0").
 
-.decl FunctionalBlock_Uses_Local(block: IRBlock, stackIndex: StackIndex)
-
-FunctionalBlock_Uses_Local(block, as(stackIndex, StackIndex)) :-
-  IRStatement_Block(stmt, block),
-  lastFunctional.FunctionalStatement_Uses_Local(stmt, stackIndex, _),
-  CheckIsStackIndex(stackIndex).
-
 .decl PolymorphicStackIndex(block: IRBlock, stackIndex: StackIndex)
 
 PolymorphicStackIndex(block, stackIndex) :-
-  FunctionalBlock_Uses_Local(block, stackIndex),
   lastFunctional.FunctionalBlockInputContents(block, stackIndex, var1),
   lastFunctional.FunctionalBlockInputContents(block, stackIndex, var2),
   var1 != var2.
@@ -50,10 +42,28 @@ PHILocation(block, stackIndex, cat(cat(block, "_"), stackIndexHex)) :-
 .decl PHIIncoming(phiStmt: IRStatement, block: IRBlock, predBlock: IRBlock, var: TACVariable)
 .output PHIIncoming
 
+// If the predecessor block forwards a polymorphic input to an output stack
+// slot, its TAC PHI result is the single value visible on the CFG edge. Export
+// that PHI value instead of expanding the forwarded input into many raw values.
+.decl PHIOutputForwarded(block: IRBlock, outputIndex: StackIndex, phiStmt: IRStatement)
+PHIOutputForwarded(block, outputIndex, phiStmt) :-
+  lastFunctional.IRBlockOutLocalStackContents(block, outputIndex, sourceIndex),
+  CheckIsStackIndex(sourceIndex),
+  PHILocation(block, as(sourceIndex, StackIndex), phiStmt),
+  lastFunctional.FunctionalBlockOutputContents(block, outputIndex, _).
+
+PHIIncoming(phiStmt, block, predBlock, as(predPhiStmt, TACVariable)) :-
+  PHILocation(block, stackIndex, phiStmt),
+  LocalBlockEdge(predBlock, block),
+  PHIOutputForwarded(predBlock, stackIndex, predPhiStmt),
+  IRInFunction(block, fun),
+  IRInFunction(predBlock, fun).
+
 PHIIncoming(phiStmt, block, predBlock, as(var_rep, TACVariable)) :-
   PHILocation(block, stackIndex, phiStmt),
   LocalBlockEdge(predBlock, block),
   lastFunctional.FunctionalBlockOutputContents(predBlock, stackIndex, var),
+  !PHIOutputForwarded(predBlock, stackIndex, _),
   IRInFunction(block, fun),
   IRInFunction(predBlock, fun),
   lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
@@ -65,6 +75,7 @@ PHIIncoming(phiStmt, block, predBlock, as(var_rep, TACVariable)) :-
   PHILocation(block, stackIndex, phiStmt),
   LocalBlockEdge(predBlock, block),
   lastFunctional.FunctionalBlockOutputContents(predBlock, stackIndex, var),
+  !PHIOutputForwarded(predBlock, stackIndex, _),
   IRInFunction(block, fun),
   IRInFunction(predBlock, fun),
   lastFunctional.FunctionArgument(fun, _, var),
