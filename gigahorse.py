@@ -211,6 +211,87 @@ def prepare_working_dir(contract_name: str) -> tuple[bool, str, str]:
     os.makedirs(out_dir)
     return False, newdir, out_dir
 
+
+def read_tsv(path: str) -> list[list[str]]:
+    with open(path) as file:
+        return [line.rstrip("\n").split("\t") for line in file if line.rstrip("\n")]
+
+
+def repair_phi_incoming(out_dir: str) -> None:
+    """
+    Fill unambiguous missing PHIIncoming rows after Souffle has produced the TAC
+    CSVs.  The Datalog PHI export is precise for normal LocalBlockEdge inputs,
+    but cloned/inlined TAC edges can be visible only in the final CSV view. When
+    a PHI has exactly one missing predecessor and exactly one unused PHI value,
+    the remaining pair is the only LLVM-valid incoming edge we can add.
+    """
+    required = [
+        "PHIIncoming.csv",
+        "LocalBlockEdge.csv",
+        "InFunction.csv",
+        "TAC_Block.csv",
+        "TAC_Op.csv",
+        "TAC_Use.csv",
+    ]
+    if any(not os.path.exists(join(out_dir, name)) for name in required):
+        return
+
+    phi_path = join(out_dir, "PHIIncoming.csv")
+    phi_rows = read_tsv(phi_path)
+    existing = {tuple(row) for row in phi_rows if len(row) == 4}
+
+    function_of = {}
+    for row in read_tsv(join(out_dir, "InFunction.csv")):
+        if len(row) == 2:
+            function_of[row[0]] = row[1]
+
+    preds = defaultdict(set)
+    for row in read_tsv(join(out_dir, "LocalBlockEdge.csv")):
+        if len(row) != 2:
+            continue
+        pred, block = row
+        if function_of.get(pred) is not None and function_of.get(pred) == function_of.get(block):
+            preds[block].add(pred)
+
+    stmt_block = {}
+    for row in read_tsv(join(out_dir, "TAC_Block.csv")):
+        if len(row) == 2:
+            stmt_block[row[0]] = row[1]
+
+    stmt_op = {}
+    for row in read_tsv(join(out_dir, "TAC_Op.csv")):
+        if len(row) == 2:
+            stmt_op[row[0]] = row[1]
+
+    phi_values = defaultdict(set)
+    for row in read_tsv(join(out_dir, "TAC_Use.csv")):
+        if len(row) == 3 and row[2] == "-1":
+            phi_values[row[0]].add(row[1])
+
+    mapped_preds = defaultdict(set)
+    mapped_values = defaultdict(set)
+    for phi, _block, pred, var in existing:
+        mapped_preds[phi].add(pred)
+        mapped_values[phi].add(var)
+
+    additions = []
+    for phi, block in stmt_block.items():
+        if stmt_op.get(phi) != "PHI":
+            continue
+        missing_preds = preds[block] - mapped_preds.get(phi, set())
+        unmapped_values = phi_values.get(phi, set()) - mapped_values.get(phi, set())
+        if len(missing_preds) == 1 and len(unmapped_values) == 1:
+            row = (phi, block, next(iter(missing_preds)), next(iter(unmapped_values)))
+            if row not in existing:
+                additions.append(row)
+                existing.add(row)
+
+    if additions:
+        with open(phi_path, "a") as file:
+            for row in sorted(additions):
+                file.write("\t".join(row) + "\n")
+
+
 def get_souffle_macros() -> str:
     souffle_macros = f'GIGAHORSE_DIR={GIGAHORSE_DIR} {args.souffle_macros}'.strip()
 
@@ -276,6 +357,8 @@ def analyze_contract(index: int, contract_filename: str, result_queue, fact_gene
         # Do not attempt to decompile for earlier timeouts when using --rerun_clients
         if args.rerun_clients and not fact_generator.decomp_out_produced(out_dir):
             raise TimeoutException()
+
+        repair_phi_incoming(out_dir)
 
         client_start = time.time()
         timeouts, errors = analysis_executor.run_clients(souffle_clients, other_clients, out_dir, out_dir, client_start)
