@@ -8,7 +8,7 @@ import logging
 import shutil
 import sys
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from multiprocessing import Process, SimpleQueue, Manager, Event, cpu_count
 from typing import Any
 from os.path import join, getsize
@@ -212,157 +212,6 @@ def prepare_working_dir(contract_name: str) -> tuple[bool, str, str]:
     return False, newdir, out_dir
 
 
-def read_tsv(path: str) -> list[list[str]]:
-    with open(path) as file:
-        return [line.rstrip("\n").split("\t") for line in file if line.rstrip("\n")]
-
-
-def repair_phi_incoming(out_dir: str) -> None:
-    """
-    Repair only PHIIncoming rows whose final TAC meaning is unambiguous.
-
-    Inlining can leave PHIIncoming pointing at the pre-inline call block even
-    though the final CFG reaches the PHI block through cloned callee blocks. It
-    can also duplicate one (phi, predecessor) with raw values that are already
-    merged by a PHI in the predecessor block. Native LLVM PHI nodes need direct
-    CFG predecessors and one value per predecessor, so fix those two cases only
-    when there is a single defensible answer.
-    """
-    required = [
-        "PHIIncoming.csv",
-        "LocalBlockEdge.csv",
-        "InFunction.csv",
-        "TAC_Def.csv",
-        "TAC_Block.csv",
-        "TAC_Op.csv",
-        "TAC_Use.csv",
-    ]
-    if any(not os.path.exists(join(out_dir, name)) for name in required):
-        return
-
-    phi_path = join(out_dir, "PHIIncoming.csv")
-    phi_rows = read_tsv(phi_path)
-    existing = {tuple(row) for row in phi_rows if len(row) == 4}
-    original_existing = set(existing)
-
-    function_of = {}
-    for row in read_tsv(join(out_dir, "InFunction.csv")):
-        if len(row) == 2:
-            function_of[row[0]] = row[1]
-
-    preds = defaultdict(set)
-    successors = defaultdict(list)
-    local_edges = set()
-    for row in read_tsv(join(out_dir, "LocalBlockEdge.csv")):
-        if len(row) != 2:
-            continue
-        pred, block = row
-        local_edges.add((pred, block))
-        successors[pred].append(block)
-        if function_of.get(pred) is not None and function_of.get(pred) == function_of.get(block):
-            preds[block].add(pred)
-
-    stmt_block = {}
-    for row in read_tsv(join(out_dir, "TAC_Block.csv")):
-        if len(row) == 2:
-            stmt_block[row[0]] = row[1]
-
-    stmt_op = {}
-    for row in read_tsv(join(out_dir, "TAC_Op.csv")):
-        if len(row) == 2:
-            stmt_op[row[0]] = row[1]
-
-    phi_values = defaultdict(set)
-    for row in read_tsv(join(out_dir, "TAC_Use.csv")):
-        if len(row) == 3 and row[2] == "-1":
-            phi_values[row[0]].add(row[1])
-
-    phi_defs_by_block_values = defaultdict(set)
-    stmt_defs = defaultdict(list)
-    for row in read_tsv(join(out_dir, "TAC_Def.csv")):
-        if len(row) == 3:
-            stmt_defs[row[0]].append((row[2], row[1]))
-
-    for stmt, op in stmt_op.items():
-        if op != "PHI":
-            continue
-        defs = stmt_defs.get(stmt, [])
-        if len(defs) == 1 and stmt in stmt_block:
-            block = stmt_block[stmt]
-            values = frozenset(phi_values.get(stmt, set()))
-            phi_defs_by_block_values[(block, values)].add(defs[0][1])
-
-    mapped_preds = defaultdict(set)
-    mapped_values = defaultdict(set)
-    for phi, _block, pred, var in existing:
-        mapped_preds[phi].add(pred)
-        mapped_values[phi].add(var)
-
-    for phi, block in stmt_block.items():
-        if stmt_op.get(phi) != "PHI":
-            continue
-        missing_preds = preds[block] - mapped_preds.get(phi, set())
-        unmapped_values = phi_values.get(phi, set()) - mapped_values.get(phi, set())
-        if len(missing_preds) == 1 and len(unmapped_values) == 1:
-            row = (phi, block, next(iter(missing_preds)), next(iter(unmapped_values)))
-            if row not in existing:
-                existing.add(row)
-
-    def same_function_reaches(start: str, target: str) -> bool:
-        if start == target:
-            return True
-        function = function_of.get(start)
-        queue = deque([start])
-        seen = {start}
-        while queue:
-            block = queue.popleft()
-            for successor in successors.get(block, []):
-                if successor == target:
-                    return True
-                if successor in seen or function_of.get(successor) != function:
-                    continue
-                seen.add(successor)
-                queue.append(successor)
-        return False
-
-    normalized = []
-    for phi, block, pred, var in existing:
-        final_pred = pred
-        if (pred, block) not in local_edges:
-            direct_preds = [
-                direct_pred
-                for direct_pred in preds.get(block, set())
-                if same_function_reaches(pred, direct_pred)
-            ]
-            if len(direct_preds) == 1:
-                final_pred = direct_preds[0]
-        normalized.append((phi, block, final_pred, var))
-
-    by_phi_pred = defaultdict(list)
-    for phi, block, pred, var in normalized:
-        by_phi_pred[(phi, block, pred)].append(var)
-
-    repaired = set()
-    for (phi, block, pred), vars_for_pred in by_phi_pred.items():
-        unique_vars = frozenset(vars_for_pred)
-        if len(unique_vars) == 1:
-            repaired.add((phi, block, pred, next(iter(unique_vars))))
-            continue
-
-        candidate_defs = phi_defs_by_block_values.get((pred, unique_vars), set())
-        if len(candidate_defs) == 1:
-            repaired.add((phi, block, pred, next(iter(candidate_defs))))
-            continue
-
-        for var in unique_vars:
-            repaired.add((phi, block, pred, var))
-
-    if repaired != original_existing:
-        with open(phi_path, "w") as file:
-            for row in sorted(repaired):
-                file.write("\t".join(row) + "\n")
-
-
 def get_souffle_macros() -> str:
     souffle_macros = f'GIGAHORSE_DIR={GIGAHORSE_DIR} {args.souffle_macros}'.strip()
 
@@ -428,8 +277,6 @@ def analyze_contract(index: int, contract_filename: str, result_queue, fact_gene
         # Do not attempt to decompile for earlier timeouts when using --rerun_clients
         if args.rerun_clients and not fact_generator.decomp_out_produced(out_dir):
             raise TimeoutException()
-
-        repair_phi_incoming(out_dir)
 
         client_start = time.time()
         timeouts, errors = analysis_executor.run_clients(souffle_clients, other_clients, out_dir, out_dir, client_start)

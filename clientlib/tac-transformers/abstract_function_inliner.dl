@@ -507,12 +507,116 @@ FunCalledByDynamicCall(fun):-
     NewPHIInfo(callerBlock, _, actualRet, _, _, phiVar, _),
     !ClonedCallRets(_, inStmt, _, _, _, _).
 
+  // If a predecessor block already has a PHI that merges exactly the raw values
+  // listed by an incoming edge, forward that merged SSA value. Emitting all raw
+  // values after inline would create multiple incoming values for one CFG edge.
+  .decl ExistingPHIIncomingHasMultipleRawUses(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block)
+  .decl ExistingPHIForwardCandidate(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block, predPhiStmt: Statement, predPhiVar: Variable)
+  .decl ExistingPHICandidateHasExtraUse(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block, predPhiStmt: Statement)
+  .decl ExistingPHICandidateMissesRawUse(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block, predPhiStmt: Statement)
+  .decl AmbiguousExistingPHIForwardCandidate(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block)
+  .decl UniqueExistingPHIForward(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block, predPhiVar: Variable)
+  .decl UsedExistingPHIForwardCandidate(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block, predPhiVar: Variable)
+  .decl AmbiguousUsedExistingPHIForwardCandidate(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block)
+  .decl ResolvedExistingPHIForward(inPhiStmt: Statement, inBlock: Block, inPredBlock: Block, predPhiVar: Variable)
+  .decl ExistingPHIInlinedReturnPred(inBlock: Block, inPredBlock: Block, outPredBlock: Block)
+
+  ExistingPHIIncomingHasMultipleRawUses(inPhiStmt, inBlock, inPredBlock):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, rawUse1),
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, rawUse2),
+    rawUse1 != rawUse2.
+
+  ExistingPHICandidateHasExtraUse(inPhiStmt, inBlock, inPredBlock, predPhiStmt):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, _),
+    In_Statement_Opcode(predPhiStmt, "PHI"),
+    In_Statement_Block(predPhiStmt, inPredBlock),
+    In_Statement_Uses(predPhiStmt, predPhiUse, -1),
+    !In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, predPhiUse).
+
+  ExistingPHICandidateMissesRawUse(inPhiStmt, inBlock, inPredBlock, predPhiStmt):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, rawUse),
+    In_Statement_Opcode(predPhiStmt, "PHI"),
+    In_Statement_Block(predPhiStmt, inPredBlock),
+    !In_Statement_Uses(predPhiStmt, rawUse, -1).
+
+  ExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, predPhiStmt, predPhiVar):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, _),
+    ExistingPHIIncomingHasMultipleRawUses(inPhiStmt, inBlock, inPredBlock),
+    In_Statement_Opcode(predPhiStmt, "PHI"),
+    In_Statement_Block(predPhiStmt, inPredBlock),
+    In_Statement_Defines(predPhiStmt, predPhiVar, 0),
+    !ExistingPHICandidateHasExtraUse(inPhiStmt, inBlock, inPredBlock, predPhiStmt),
+    !ExistingPHICandidateMissesRawUse(inPhiStmt, inBlock, inPredBlock, predPhiStmt).
+
+  AmbiguousExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock):-
+    ExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, _, predPhiVar1),
+    ExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, _, predPhiVar2),
+    predPhiVar1 != predPhiVar2.
+
+  UniqueExistingPHIForward(inPhiStmt, inBlock, inPredBlock, predPhiVar):-
+    ExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, _, predPhiVar),
+    !AmbiguousExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock).
+
+  UsedExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, predPhiVar):-
+    ExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, _, predPhiVar),
+    In_Statement_Uses(useStmt, predPhiVar, _),
+    In_Statement_Opcode(useStmt, op),
+    op != "PHI".
+
+  AmbiguousUsedExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock):-
+    UsedExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, predPhiVar1),
+    UsedExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, predPhiVar2),
+    predPhiVar1 != predPhiVar2.
+
+  ResolvedExistingPHIForward(inPhiStmt, inBlock, inPredBlock, predPhiVar):-
+    UniqueExistingPHIForward(inPhiStmt, inBlock, inPredBlock, predPhiVar).
+
+  ResolvedExistingPHIForward(inPhiStmt, inBlock, inPredBlock, predPhiVar):-
+    UsedExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock, predPhiVar),
+    !AmbiguousUsedExistingPHIForwardCandidate(inPhiStmt, inBlock, inPredBlock).
+
+  ExistingPHIInlinedReturnPred(inBlock, inPredBlock, outPredBlock):-
+    FunctionToInline(fun),
+    In_FunctionCallReturn(inPredBlock, fun, inBlock),
+    Function_Exit(fun, exitBlock),
+    InBlock_OutBlock(exitBlock, inPredBlock, outPredBlock).
+
+  // When private call inline replaces callBlock -> returnBlock with
+  // callBlock -> cloned callee -> returnBlock, PHIIncoming must name the cloned
+  // callee exit because it is the final direct predecessor.
+  Out_PHIIncoming(outPhiStmt, outBlock, outPredBlock, outVar):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, _),
+    ResolvedExistingPHIForward(inPhiStmt, inBlock, inPredBlock, predPhiVar),
+    InStatement_OutStatement(inPhiStmt, same, outPhiStmt),
+    InBlock_OutBlock(inBlock, same, outBlock),
+    ExistingPHIInlinedReturnPred(inBlock, inPredBlock, outPredBlock),
+    InVar_OutVar(predPhiVar, same, outVar).
+
+  Out_PHIIncoming(outPhiStmt, outBlock, outPredBlock, outVar):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, _),
+    ResolvedExistingPHIForward(inPhiStmt, inBlock, inPredBlock, predPhiVar),
+    InStatement_OutStatement(inPhiStmt, same, outPhiStmt),
+    InBlock_OutBlock(inBlock, same, outBlock),
+    InBlock_OutBlock(inPredBlock, same, outPredBlock),
+    InVar_OutVar(predPhiVar, same, outVar),
+    !ExistingPHIInlinedReturnPred(inBlock, inPredBlock, _).
+
+  Out_PHIIncoming(outPhiStmt, outBlock, outPredBlock, outVar):-
+    In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, inVar),
+    InStatement_OutStatement(inPhiStmt, same, outPhiStmt),
+    InBlock_OutBlock(inBlock, same, outBlock),
+    ExistingPHIInlinedReturnPred(inBlock, inPredBlock, outPredBlock),
+    InVar_OutVar(inVar, same, outVar),
+    !ResolvedExistingPHIForward(inPhiStmt, inBlock, inPredBlock, _).
+
   Out_PHIIncoming(outPhiStmt, outBlock, outPredBlock, outVar):-
     In_PHIIncoming(inPhiStmt, inBlock, inPredBlock, inVar),
     InStatement_OutStatement(inPhiStmt, same, outPhiStmt),
     InBlock_OutBlock(inBlock, same, outBlock),
     InBlock_OutBlock(inPredBlock, same, outPredBlock),
-    InVar_OutVar(inVar, same, outVar).
+    InVar_OutVar(inVar, same, outVar),
+    !ResolvedExistingPHIForward(inPhiStmt, inBlock, inPredBlock, _),
+    !ExistingPHIInlinedReturnPred(inBlock, inPredBlock, _).
 
   /* Fixing the uses of cloned calls/returns to restore the JUMP stmts */
   Out_Statement_Uses(outCall, outJumpTargetVar, 0):-
