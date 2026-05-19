@@ -42,44 +42,80 @@ PHILocation(block, stackIndex, cat(cat(block, "_"), stackIndexHex)) :-
 .decl PHIIncoming(phiStmt: IRStatement, block: IRBlock, predBlock: IRBlock, var: TACVariable)
 .output PHIIncoming
 
-// If the predecessor block forwards a polymorphic input to an output stack
-// slot, its TAC PHI result is the single value visible on the CFG edge. Export
-// that PHI value instead of expanding the forwarded input into many raw values.
-.decl PHIOutputForwarded(block: IRBlock, outputIndex: StackIndex, phiStmt: IRStatement)
-PHIOutputForwarded(block, outputIndex, phiStmt) :-
-  lastFunctional.IRBlockOutLocalStackContents(block, outputIndex, sourceIndex),
-  CheckIsStackIndex(sourceIndex),
-  PHILocation(block, as(sourceIndex, StackIndex), phiStmt),
-  lastFunctional.FunctionalBlockOutputContents(block, outputIndex, _).
+// Resolve a block-head slot to the single TAC value visible inside the block.
+// A polymorphic slot is represented by the synthetic PHI statement itself.
+.decl BlockHeadInputValue(block: IRBlock, stackIndex: StackIndex, var: TACVariable)
 
-PHIIncoming(phiStmt, block, predBlock, as(predPhiStmt, TACVariable)) :-
-  PHILocation(block, stackIndex, phiStmt),
-  LocalBlockEdge(predBlock, block),
-  PHIOutputForwarded(predBlock, stackIndex, predPhiStmt),
-  IRInFunction(block, fun),
-  IRInFunction(predBlock, fun).
+BlockHeadInputValue(block, stackIndex, as(phiStmt, TACVariable)) :-
+  PHILocation(block, stackIndex, phiStmt).
 
-PHIIncoming(phiStmt, block, predBlock, as(var_rep, TACVariable)) :-
-  PHILocation(block, stackIndex, phiStmt),
-  LocalBlockEdge(predBlock, block),
-  lastFunctional.FunctionalBlockOutputContents(predBlock, stackIndex, var),
-  !PHIOutputForwarded(predBlock, stackIndex, _),
+BlockHeadInputValue(block, stackIndex, as(var_rep, TACVariable)) :-
+  !PHILocation(block, stackIndex, _),
+  lastFunctional.FunctionalBlockInputContents(block, stackIndex, var),
   IRInFunction(block, fun),
-  IRInFunction(predBlock, fun),
   lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
   IRStatement_Block(defstmt, defBlock),
   IRInFunction(defBlock, fun),
   lastFunctional.Variable_Block_String(var, defBlock, var_rep).
 
-PHIIncoming(phiStmt, block, predBlock, as(var_rep, TACVariable)) :-
+BlockHeadInputValue(block, stackIndex, as(var_rep, TACVariable)) :-
+  !PHILocation(block, stackIndex, _),
+  lastFunctional.FunctionalBlockInputContents(block, stackIndex, var),
+  lastFunctional.FunctionArgument(_, _, var),
+  lastFunctional.Variable_String(var, var_rep).
+
+// Convert a block tail stack slot to the TAC value it really exposes. If the
+// slot forwards an input stack slot, keep the block-head PHI instead of
+// expanding that input back into its raw candidates.
+.decl BeforeCallBlockOutputValue(block: IRBlock, outputIndex: StackIndex, var: TACVariable)
+
+BeforeCallBlockOutputValue(block, outputIndex, as(var_rep, TACVariable)) :-
+  lastFunctional.IRBlockOutLocalStackContents(block, outputIndex, var),
+  CheckIsVariable(var),
+  IRInFunction(block, fun),
+  lastFunctional.FunctionalStatement_Defines(defstmt, var, _),
+  IRStatement_Block(defstmt, defBlock),
+  IRInFunction(defBlock, fun),
+  lastFunctional.Variable_Block_String(var, defBlock, var_rep).
+
+BeforeCallBlockOutputValue(block, outputIndex, as(var_rep, TACVariable)) :-
+  lastFunctional.IRBlockOutLocalStackContents(block, outputIndex, var),
+  CheckIsVariable(var),
+  lastFunctional.FunctionArgument(_, _, var),
+  lastFunctional.Variable_String(var, var_rep).
+
+BeforeCallBlockOutputValue(block, outputIndex, var) :-
+  lastFunctional.IRBlockOutLocalStackContents(block, outputIndex, sourceIndex),
+  CheckIsStackIndex(sourceIndex),
+  BlockHeadInputValue(block, as(sourceIndex, StackIndex), var).
+
+// Edge-visible output value after applying call/return stack effects.
+.decl BlockEdgeOutputValue(block: IRBlock, outputIndex: StackIndex, var: TACVariable)
+
+BlockEdgeOutputValue(block, outputIndex, var) :-
+  BeforeCallBlockOutputValue(block, outputIndex, var),
+  LocalBlockEdge(block, next),
+  IRBlockEdge(block, next).
+
+BlockEdgeOutputValue(caller, n, as(var_rep, TACVariable)) :-
+  lastFunctional.FunctionCallReturnArgument(caller, n, newVar),
+  lastFunctional.Variable_String(newVar, var_rep).
+
+BlockEdgeOutputValue(caller, newIndex, var) :-
+  BeforeCallBlockOutputValue(caller, index, var),
+  IRFunctionCallReturn(caller, func, _),
+  NumberOfFunctionReturnArguments(func, n_out),
+  NumberOfFunctionArguments(func, n_in),
+  index >= n_in,
+  newIndex = index+n_out-n_in,
+  CheckIsStackIndex(newIndex).
+
+PHIIncoming(phiStmt, block, predBlock, var) :-
   PHILocation(block, stackIndex, phiStmt),
   LocalBlockEdge(predBlock, block),
-  lastFunctional.FunctionalBlockOutputContents(predBlock, stackIndex, var),
-  !PHIOutputForwarded(predBlock, stackIndex, _),
+  BlockEdgeOutputValue(predBlock, stackIndex, var),
   IRInFunction(block, fun),
-  IRInFunction(predBlock, fun),
-  lastFunctional.FunctionArgument(fun, _, var),
-  lastFunctional.Variable_String(var, var_rep).
+  IRInFunction(predBlock, fun).
 
 
 // Final decompiler outputs
