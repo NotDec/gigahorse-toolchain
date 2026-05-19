@@ -419,19 +419,23 @@ FunCalledByDynamicCall(fun):-
     FunctionToInline_RetStmt(callee, retStmt),
     In_Statement_Uses(retStmt, formalRet, i + 1).
 
-  .decl NewPHIInfo(callerBlock: Block, callStmt: Statement, actualRet: Variable, phiBlock: Block, stmtId: Statement, defVar: Variable, useVar: Variable)
+  // Keep retStmt with each PHI use. A multi-return inline has one synthetic PHI
+  // statement, but each incoming edge must keep the value from its own
+  // RETURNPRIVATE; otherwise Out_PHIIncoming would cross product return exits
+  // and return values.
+  .decl NewPHIInfo(callerBlock: Block, callStmt: Statement, retStmt: Statement, actualRet: Variable, phiBlock: Block, stmtId: Statement, defVar: Variable, useVar: Variable)
   DEBUG_OUTPUT(NewPHIInfo)
 
-  NewPHIInfo(callerBlock, callStmt, actualRet, phiBlock, stmtId, defVar, formalRett):-
-    InlinedCallNeedsPHIIntroduced(callerBlock, callStmt, _, _, i, actualRet, formalRet),
+  NewPHIInfo(callerBlock, callStmt, retStmt, actualRet, phiBlock, stmtId, defVar, formalRett):-
+    InlinedCallNeedsPHIIntroduced(callerBlock, callStmt, _, retStmt, i, actualRet, formalRet),
     In_LocalBlockEdge(callerBlock, phiBlock),
     InVar_OutVar(formalRet, callerBlock, formalRett),
     !ClonedCallArgs(_, _, _, _, formalRet),
     stmtId = cat(cat(cat(cat(callerBlock, "S"), phiBlock), "_"), to_string(i)),
     defVar = cat(cat(cat(cat(actualRet, "V"), phiBlock), "_"), to_string(i)).
 
-  NewPHIInfo(callerBlock, callStmt, actualRet, phiBlock, stmtId, defVar, actualArgg):-
-    InlinedCallNeedsPHIIntroduced(callerBlock, callStmt, _, _, i, actualRet, formalRet),
+  NewPHIInfo(callerBlock, callStmt, retStmt, actualRet, phiBlock, stmtId, defVar, actualArgg):-
+    InlinedCallNeedsPHIIntroduced(callerBlock, callStmt, _, retStmt, i, actualRet, formalRet),
     In_LocalBlockEdge(callerBlock, phiBlock),
     ClonedCallArgs(callerBlock, _, _, actualArg, formalRet), //Formal ret is formal arg
     InVar_OutVar(actualArg, "", actualArgg),
@@ -439,7 +443,7 @@ FunCalledByDynamicCall(fun):-
     defVar = cat(cat(cat(cat(actualRet, "V"), phiBlock), "_"), to_string(i)).
 
   InVar_OutVar(actualRet, "", defVar):-
-    NewPHIInfo(_, _, actualRet, _, _, defVar, _).
+    NewPHIInfo(_, _, _, actualRet, _, _, defVar, _).
 
   Out_Statement_Defines(outStmt, outVar, i),
   InVar_OutVar(inVar, callerBlock, outVar),
@@ -504,7 +508,7 @@ FunCalledByDynamicCall(fun):-
     InStatement_OutStatement(inStmt, "", outStmt),
     ClonedCallRets(callerBlock, _, _, _, actualRet, formalRet),
     InlinedCallNeedsPHIIntroduced(callerBlock, _, _, _, _, actualRet, formalRet),
-    NewPHIInfo(callerBlock, _, actualRet, _, _, phiVar, _),
+    NewPHIInfo(callerBlock, _, _, actualRet, _, _, phiVar, _),
     !ClonedCallRets(_, inStmt, _, _, _, _).
 
   // If a predecessor block already has a PHI that merges exactly the raw values
@@ -635,10 +639,10 @@ FunCalledByDynamicCall(fun):-
   Out_Statement_Defines(stmtId, defVar, 0),
   Out_Statement_Uses(stmtId, useVar, -1),
   Out_Statement_Block(stmtId, phiBlock):-
-    NewPHIInfo(_, _, _, phiBlock, stmtId, defVar, useVar).
+    NewPHIInfo(_, _, _, _, phiBlock, stmtId, defVar, useVar).
 
   Out_PHIIncoming(stmtId, phiBlock, outExitBlock, useVar):-
-    NewPHIInfo(callerBlock, callStmt, actualRet, phiBlock, stmtId, _, useVar),
+    NewPHIInfo(callerBlock, callStmt, retStmt, actualRet, phiBlock, stmtId, _, useVar),
     InlinedCallNeedsPHIIntroduced(callerBlock, callStmt, callee, retStmt, _, actualRet, _),
     FunctionToInline_RetStmt(callee, retStmt),
     In_Statement_Block(retStmt, exitBlock),
